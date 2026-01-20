@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SeamAware™ Premium - Three.js Renderer</title>
+    <style>
+        body {
+            margin: 0;
+            background-color: #050505;
+            color: white;
+            font-family: 'Inter', sans-serif;
+            overflow: hidden;
+        }
+
+        #canvas-container {
+            width: 100vw;
+            height: 100vh;
+        }
+
+        #overlay {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            z-index: 10;
+            pointer-events: none;
+        }
+
+        h1 {
+            margin: 0;
+            font-size: 24px;
+            font-weight: 300;
+            letter-spacing: 2px;
+        }
+
+        p {
+            margin: 5px 0;
+            opacity: 0.6;
+            font-size: 12px;
+        }
+
+        #controls {
+            position: absolute;
+            bottom: 30px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 10;
+            display: flex;
+            gap: 10px;
+        }
+
+        button {
+            background: rgba(255, 255, 255, 0.1);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            color: white;
+            padding: 10px 20px;
+            border-radius: 5px;
+            cursor: pointer;
+            backdrop-filter: blur(5px);
+        }
+
+        button:hover {
+            background: rgba(255, 255, 255, 0.2);
+        }
+    </style>
+</head>
+
+<body>
+    <div id="overlay">
+        <h1>SeamAware™</h1>
+        <p>Premium Three.js Rendering Prototype | Paper Geometry Mode</p>
+    </div>
+
+    <div id="controls">
+        <button id="playBtn">Run Simulation</button>
+        <button id="resetBtn">Reset</button>
+    </div>
+
+    <div id="canvas-container"></div>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+        let scene, camera, renderer, controls;
+        let ribbonMesh, particle, probe;
+        let simData = null;
+        let currentIdx = 0;
+        let isPlaying = false;
+
+        async function init() {
+            // Scene Setup
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x050505);
+
+            camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(3, 3, 3);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+            controls = new OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+
+            // Lights
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.4);
+            scene.add(ambientLight);
+
+            const spotLight = new THREE.SpotLight(0xffffff, 1.5);
+            spotLight.position.set(5, 10, 5);
+            scene.add(spotLight);
+
+            const fillLight = new THREE.PointLight(0x0088ff, 0.8);
+            fillLight.position.set(-5, -5, -5);
+            scene.add(fillLight);
+
+            // Load Data
+            try {
+                const response = await fetch('./data/mobius_data.json');
+                simData = await response.json();
+                createObjects();
+            } catch (err) {
+                console.error("Critical: Could not load simulation data.", err);
+            }
+
+            window.addEventListener('resize', onWindowResize);
+            document.getElementById('playBtn').addEventListener('click', () => isPlaying = !isPlaying);
+            document.getElementById('resetBtn').addEventListener('click', () => {
+                currentIdx = 0;
+                ribbonMesh.geometry.dispose();
+                ribbonMesh.geometry = new THREE.BufferGeometry();
+            });
+
+            animate();
+        }
+
+        function createObjects() {
+            // Particle (The Probe)
+            const pGeo = new THREE.SphereGeometry(0.04, 32, 32);
+            const pMat = new THREE.MeshPhysicalMaterial({ color: 0xff3344, emissive: 0xff3344, emissiveIntensity: 0.5 });
+            particle = new THREE.Mesh(pGeo, pMat);
+            scene.add(particle);
+
+            // Probe (The Orientation Arrow)
+            const arrowGeo = new THREE.CylinderGeometry(0.005, 0.005, 0.25, 8);
+            const arrowMat = new THREE.MeshStandardMaterial({ color: 0xff00ff });
+            probe = new THREE.Mesh(arrowGeo, arrowMat);
+            probe.rotation.z = Math.PI / 2;
+            particle.add(probe); // Attach to particle
+
+            // Ribbon
+            const ribbonMat = new THREE.MeshStandardMaterial({
+                color: 0x88ccff,
+                side: THREE.DoubleSide,
+                roughness: 0.8,
+                metalness: 0.1
+            });
+            ribbonMesh = new THREE.Mesh(new THREE.BufferGeometry(), ribbonMat);
+            scene.add(ribbonMesh);
+        }
+
+        function updateRibbon() {
+            if (!simData) return;
+
+            const u = simData.u_vals.slice(0, currentIdx + 1);
+            const v = simData.v_vals.slice(0, currentIdx + 1);
+
+            // Reconstruct Geometry
+            const vertices = [];
+            const width = 0.25;
+
+            for (let i = 0; i < u.length; i++) {
+                // We need the mapping logic here or use exported ribbon coords
+                // For the prototype, we assume we want to rebuild based on the Möbius parameterization
+                const ui = u[i];
+                const vi = v[i];
+
+                // Edge 1 (Top)
+                const v_top = vi + width;
+                const x1 = (1 + v_top * Math.cos(ui / 2)) * Math.cos(ui);
+                const y1 = (1 + v_top * Math.cos(ui / 2)) * Math.sin(ui);
+                const z1 = v_top * Math.sin(ui / 2);
+
+                // Edge 2 (Bottom)
+                const v_bot = vi - width;
+                const x2 = (1 + v_bot * Math.cos(ui / 2)) * Math.cos(ui);
+                const y2 = (1 + v_bot * Math.cos(ui / 2)) * Math.sin(ui);
+                const z2 = v_bot * Math.sin(ui / 2);
+
+                vertices.push(x1, y1, z1);
+                vertices.push(x2, y2, z2);
+            }
+
+            const geometry = new THREE.BufferGeometry();
+            geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+
+            // Build indices for the strip
+            const indices = [];
+            for (let i = 0; i < (vertices.length / 3) - 2; i += 2) {
+                indices.push(i, i + 1, i + 2);
+                indices.push(i + 1, i + 3, i + 2);
+            }
+            geometry.setIndex(indices);
+            geometry.computeVertexNormals();
+
+            ribbonMesh.geometry.dispose();
+            ribbonMesh.geometry = geometry;
+
+            // Update Particle & Probe
+            const pos = simData.coords_3d;
+            particle.position.set(pos[0][currentIdx], pos[1][currentIdx], pos[2][currentIdx]);
+
+            const normal = simData.frames[currentIdx][2];
+            probe.lookAt(
+                particle.position.x + normal[0],
+                particle.position.y + normal[1],
+                particle.position.z + normal[2]
+            );
+            probe.rotateX(Math.PI / 2); // Realign cylinder axis
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if (isPlaying && simData && currentIdx < simData.t.length - 1) {
+                currentIdx++;
+                updateRibbon();
+            }
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        init();
+    </script>
+</body>
+
+</html>
